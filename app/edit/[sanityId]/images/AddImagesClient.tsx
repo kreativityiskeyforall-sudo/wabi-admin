@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 
-type SectionImg = { headingText: string; prompt: string; enabled: boolean; url: string | null };
+type SectionImg = { headingText: string; prompt: string; enabled: boolean; url: string | null; alt: string; assetRef: string | null };
 type FeaturedImg = { prompt: string; url: string | null };
 
 function fallbackDownload(blob: Blob, filename: string) {
@@ -69,11 +69,12 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
           .map((l: string) => l.replace(/^#{2,3} /, '').trim())
           .filter((h: string) => h.length > 0);
 
-        // Build a map of heading → existing Sanity image URL
-        const sanityImgMap: Record<string, string> = {};
+        // Build a map of heading → existing Sanity asset (url, alt, assetRef)
+        const sanityAssetMap: Record<string, { url: string; alt: string; assetRef: string }> = {};
         for (const img of data.existingImages ?? []) {
           if (img.headingText && img.assetRef) {
-            sanityImgMap[img.headingText] = `https://cdn.sanity.io/images/2t1zjo13/production/${img.assetRef.replace('image-', '').replace(/-(?:jpg|png|webp)$/, (m: string) => m.replace('-', '.'))}`;
+            const cdnUrl = `https://cdn.sanity.io/images/2t1zjo13/production/${img.assetRef.replace('image-', '').replace(/-(?:jpg|png|webp)$/, (m: string) => m.replace('-', '.'))}`;
+            sanityAssetMap[img.headingText] = { url: cdnUrl, alt: img.alt ?? '', assetRef: img.assetRef };
           }
         }
 
@@ -83,23 +84,31 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
         let savedPrompts: Record<string, string> = {};
         let savedEnabled: Record<string, boolean> = {};
         let savedFeatured: FeaturedImg = { prompt: '', url: null };
+        let savedAlts: Record<string, string> = {};
         if (savedRaw) {
           try {
             const parsed = JSON.parse(savedRaw);
-            savedUrls = parsed.urls ?? {};
+            savedUrls    = parsed.urls    ?? {};
             savedPrompts = parsed.prompts ?? {};
             savedEnabled = parsed.enabled ?? {};
             savedFeatured = parsed.featured ?? { prompt: '', url: null };
+            savedAlts    = parsed.alts    ?? {};
           } catch { /* ignore */ }
         }
 
         setFeatured(savedFeatured);
-        setSections(headings.map((h: string) => ({
-          headingText: h,
-          prompt: savedPrompts[h] ?? '',
-          enabled: savedEnabled[h] !== undefined ? savedEnabled[h] : true,
-          url: savedUrls[h] ?? sanityImgMap[h] ?? null,
-        })));
+        setSections(headings.map((h: string) => {
+          const existing = sanityAssetMap[h];
+          const hasNewImage = !!savedUrls[h];
+          return {
+            headingText: h,
+            prompt: savedPrompts[h] ?? '',
+            enabled: savedEnabled[h] !== undefined ? savedEnabled[h] : true,
+            url: savedUrls[h] ?? existing?.url ?? null,
+            alt: hasNewImage ? (savedAlts[h] ?? '') : (savedAlts[h] ?? existing?.alt ?? ''),
+            assetRef: hasNewImage ? null : (existing?.assetRef ?? null),
+          };
+        }));
       })
       .catch(() => setError('Failed to load article'))
       .finally(() => setLoading(false));
@@ -109,12 +118,14 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
     const urls: Record<string, string> = {};
     const prompts: Record<string, string> = {};
     const enabled: Record<string, boolean> = {};
+    const alts: Record<string, string> = {};
     for (const s of secs) {
       if (s.url) urls[s.headingText] = s.url;
       if (s.prompt) prompts[s.headingText] = s.prompt;
       enabled[s.headingText] = s.enabled;
+      if (s.alt) alts[s.headingText] = s.alt;
     }
-    localStorage.setItem(`add-images-${sanityId}`, JSON.stringify({ urls, prompts, enabled, featured: feat }));
+    localStorage.setItem(`add-images-${sanityId}`, JSON.stringify({ urls, prompts, enabled, featured: feat, alts }));
   };
 
   const persistSections = (secs: SectionImg[]) => persistAll(secs, featured);
@@ -243,11 +254,17 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
         for (const s of batch) {
           const idx = newSections.findIndex(x => x.headingText === s.headingText);
           if (idx !== -1 && urlMap[s.headingText]) {
-            newSections[idx] = { ...newSections[idx], url: urlMap[s.headingText] };
+            newSections[idx] = { ...newSections[idx], url: urlMap[s.headingText], assetRef: null, alt: '' };
           }
         }
-        setSections([...newSections]);
-        persistSections([...newSections]);
+        setSections(prev => {
+          const next = prev.map(x => {
+            const updated = newSections.find(n => n.headingText === x.headingText);
+            return updated ?? x;
+          });
+          persistAll(next, featured);
+          return next;
+        });
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Generation failed');
@@ -264,9 +281,14 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
       const res = await fetch('/api/upload-image', { method: 'POST', body: form });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'Upload failed');
-      const newSecs = sections.map((x, j) => j === idx ? { ...x, url: data.url, enabled: true } : x);
-      setSections(newSecs);
-      persistSections(newSecs);
+      // data.url = Sanity CDN URL; data.assetId = already-uploaded Sanity asset ID
+      setSections(prev => {
+        const updated = prev.map((x, j) => j === idx
+          ? { ...x, url: data.url, enabled: true, assetRef: data.assetId ?? null, alt: '' }
+          : x);
+        persistAll(updated, featured);
+        return updated;
+      });
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Upload failed');
     } finally {
@@ -290,9 +312,11 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
       if (!res.ok) throw new Error(data.error ?? 'Generation failed');
       const url = data.images?.[0]?.url;
       if (url) {
-        const newSecs = sections.map((x, j) => j === idx ? { ...x, url } : x);
-        setSections(newSecs);
-        persistSections(newSecs);
+        setSections(prev => {
+          const updated = prev.map((x, j) => j === idx ? { ...x, url, assetRef: null, alt: '' } : x);
+          persistAll(updated, featured);
+          return updated;
+        });
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Generation failed');
@@ -314,7 +338,8 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
           sections: ready.map(s => ({
             headingText: s.headingText,
             imageUrl: s.url,
-            altText: `${s.headingText.replace(/^\d+\.\s*/, '')} – Japandi ${category.replace('-', ' ')} · ${title}`,
+            altText: s.alt || s.headingText.replace(/^\d+\.\s*/, ''),
+            assetRef: s.assetRef ?? null,
           })),
         }),
       });
@@ -510,9 +535,21 @@ export default function AddImagesClient({ sanityId }: { sanityId: string }) {
             {s.url && (
               <div style={{ marginTop: 8, display: 'flex', gap: 12, alignItems: 'flex-start' }}>
                 <img src={s.url} alt={s.headingText} style={{ width: 72, aspectRatio: '2/3', objectFit: 'cover', borderRadius: 4 }} />
-                <span style={{ fontSize: 11, color: 'var(--sage)', marginTop: 4 }}>✓ Generated</span>
+                <span style={{ fontSize: 11, color: 'var(--sage)', marginTop: 4 }}>✓ {s.assetRef ? 'Existing' : 'New'}</span>
               </div>
             )}
+
+            <input
+              type="text"
+              value={s.alt}
+              placeholder={`Alt text — leave blank to use "${s.headingText.replace(/^\d+\.\s*/, '')}"`}
+              onChange={e => {
+                const n = sections.map((x, j) => j === i ? { ...x, alt: e.target.value } : x);
+                setSections(n);
+                persistSections(n);
+              }}
+              style={{ width: '100%', fontFamily: 'inherit', fontSize: 11, padding: '5px 8px', border: '1px solid var(--border)', borderRadius: 4, background: 'white', color: 'var(--t2)', boxSizing: 'border-box', marginTop: 6 }}
+            />
           </div>
         ))}
       </div>

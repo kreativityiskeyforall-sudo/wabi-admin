@@ -11,6 +11,26 @@ const sanity = createClient({
   requestTagPrefix: 'admin',
 });
 
+function draftBodyHasPlaceholders(body: unknown[]): boolean {
+  if (!Array.isArray(body)) return false;
+  for (const raw of body) {
+    const b = raw as Record<string, unknown>;
+    if (b._type === 'block') {
+      for (const child of (b.children as any[] ?? [])) {
+        const t: string = child.text ?? '';
+        if (t.includes('IMAGE_PLACEHOLDER') || t.includes('ALT_TEXT_PENDING')) return true;
+      }
+    }
+    if (b._type === 'image') {
+      const alt = String(b.alt ?? '');
+      if (alt.includes('ALT_TEXT_PENDING')) return true;
+      const ref = String((b.asset as any)?._ref ?? '');
+      if (ref.includes('IMAGE_PLACEHOLDER')) return true;
+    }
+  }
+  return false;
+}
+
 // Agents cannot call publish-draft — only the human review UI uses this
 export async function POST(req: NextRequest) {
   if (isAgentRequest(req.headers.get('authorization'))) {
@@ -32,6 +52,14 @@ export async function POST(req: NextRequest) {
   const slug = (draft.slug as { current?: string })?.current;
   if (!slug) {
     return NextResponse.json({ error: 'Draft has no slug' }, { status: 400 });
+  }
+
+  // Block placeholder content from going live
+  if (draftBodyHasPlaceholders(draft.body as unknown[] ?? [])) {
+    return NextResponse.json(
+      { error: 'Draft contains IMAGE_PLACEHOLDER or ALT_TEXT_PENDING. Fix placeholder content before publishing.' },
+      { status: 400 }
+    );
   }
 
   // Check for existing published article with same slug
