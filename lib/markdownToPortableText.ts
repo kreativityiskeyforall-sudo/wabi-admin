@@ -7,10 +7,27 @@ function key() { return Math.random().toString(36).slice(2, 10); }
 function parseInline(text: string): { children: PTSpan[]; markDefs: PTMarkDef[] } {
   const children: PTSpan[] = [];
   const markDefs: PTMarkDef[] = [];
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/);
+  // Combined patterns must come before simple bold/italic to match correctly
+  const parts = text.split(/(\*\*\[[^\]]+\]\([^)]+\)\*\*|\*\[[^\]]+\]\([^)]+\)\*|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/);
   for (const part of parts) {
     if (!part) continue;
-    if (part.startsWith('**') && part.endsWith('**')) {
+    if (part.startsWith('**[') && part.endsWith(')**')) {
+      // Bold link: **[text](url)**
+      const inner = part.slice(2, -2);
+      const lm = inner.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (lm) {
+        const mk = key(); markDefs.push({ _type: 'link', _key: mk, href: lm[2] });
+        children.push({ _type: 'span', _key: key(), text: lm[1], marks: ['strong', mk] });
+      } else { children.push({ _type: 'span', _key: key(), text: part, marks: [] }); }
+    } else if (part.startsWith('*[') && part.endsWith(')*') && !part.startsWith('**')) {
+      // Italic link: *[text](url)*
+      const inner = part.slice(1, -1);
+      const lm = inner.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (lm) {
+        const mk = key(); markDefs.push({ _type: 'link', _key: mk, href: lm[2] });
+        children.push({ _type: 'span', _key: key(), text: lm[1], marks: ['em', mk] });
+      } else { children.push({ _type: 'span', _key: key(), text: part, marks: [] }); }
+    } else if (part.startsWith('**') && part.endsWith('**')) {
       children.push({ _type: 'span', _key: key(), text: part.slice(2, -2), marks: ['strong'] });
     } else if (part.startsWith('*') && part.endsWith('*') && !part.startsWith('**')) {
       children.push({ _type: 'span', _key: key(), text: part.slice(1, -1), marks: ['em'] });

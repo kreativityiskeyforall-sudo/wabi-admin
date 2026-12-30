@@ -389,6 +389,10 @@ export default function DraftClient({ draftId }: { draftId: string }) {
       setErr(`Blocked: the body appears empty or much shorter than the saved version (${bodyText.trim().length} chars vs original ${originalBodyLen}). The draft has not been changed — this is a display issue. Do not publish until the body shows correctly.`);
       return;
     }
+    if (bodyText.includes('IMAGE_PLACEHOLDER') || bodyText.includes('ALT_TEXT_PENDING')) {
+      setErr('Blocked: article contains IMAGE_PLACEHOLDER or ALT_TEXT_PENDING. Replace all placeholders before publishing.');
+      return;
+    }
     if (!confirm('Publish this draft? It will go live on decoreixy.com after the site rebuilds (~3 min).')) return;
     setPublishing(true); setMsg(''); setErr('');
     try {

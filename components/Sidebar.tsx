@@ -473,6 +473,9 @@ export default function Sidebar() {
           ◈ SEO Agent
         </Link>
         <AltTextBackfillBtn />
+        <Link href="/report" className={`sb-footer-btn ${pathname === '/report' ? 'on' : ''}`}>
+          ◈ Content Report
+        </Link>
         <Link href="/article/new/brief" className="sb-footer-btn">
           + New roundup
         </Link>

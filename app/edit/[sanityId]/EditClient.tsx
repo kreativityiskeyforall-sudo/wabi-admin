@@ -84,6 +84,7 @@ export default function EditClient({ sanityId }: { sanityId: string }) {
   const [slug, setSlug] = useState('');
   const [markdown, setMarkdown] = useState('');
   const [existingImages, setExistingImages] = useState<any[]>([]);
+  const [pullQuote, setPullQuote] = useState('');
 
   // Product items editor
   const [productItems, setProductItems] = useState<ProductItem[]>([]);
@@ -165,6 +166,7 @@ export default function EditClient({ sanityId }: { sanityId: string }) {
         setSlug(data.slug);
         setMarkdown(data.markdown);
         setExistingImages(data.existingImages ?? []);
+        setPullQuote(data.pullQuote ?? '');
         if (data.productItems?.length) {
           setProductItems(data.productItems);
           setShowProductEditor(true);
@@ -180,7 +182,7 @@ export default function EditClient({ sanityId }: { sanityId: string }) {
       const res = await fetch('/api/edit-article', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: sanityId, markdown, existingImages }),
+        body: JSON.stringify({ id: sanityId, markdown, existingImages, pullQuote }),
       });
       if (!res.ok) throw new Error((await res.json()).error ?? 'Save failed');
       setSaved(true);
@@ -434,6 +436,19 @@ export default function EditClient({ sanityId }: { sanityId: string }) {
           ✓ Saved to Sanity — Cloudflare will rebuild in ~3 minutes
         </div>
       )}
+
+      <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--r)', padding: '12px 14px', marginBottom: 14 }}>
+        <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.08em', color: 'var(--t3)', marginBottom: 6 }}>
+          Pull quote <span style={{ fontWeight: 400 }}>(highlighted sentence shown in sidebar)</span>
+        </div>
+        <input
+          type="text"
+          value={pullQuote}
+          onChange={e => setPullQuote(e.target.value)}
+          placeholder="Leave blank to keep existing pull quote"
+          style={{ width: '100%', fontFamily: 'inherit', fontSize: 13, padding: '7px 10px', border: '1px solid var(--border)', borderRadius: 4, background: 'white', color: 'var(--t1)', boxSizing: 'border-box' }}
+        />
+      </div>
 
       <div className="art-preview">
         {/* Link toolbar */}
