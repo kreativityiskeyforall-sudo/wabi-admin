@@ -5,6 +5,8 @@ import Link from 'next/link';
 import StageBar from '@/components/StageBar';
 import type { SheetArticle } from '@/lib/sheets';
 import { safeSetItem } from '@/lib/storage';
+import { saveDraftFromPipeline } from '@/lib/saveDraftFromPipeline';
+import DraftToast from '@/components/DraftToast';
 
 type Heading = { level: string; text: string; note: string };
 type InternalArticle = { title: string; category: string; slug: string };
@@ -24,6 +26,20 @@ export default function WriteClient({ id, article }: { id: string; article: Shee
   const [linksOpen, setLinksOpen] = useState(true);
   const [urlEdits, setUrlEdits] = useState<Record<number, string>>({});
 
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [draftMsg, setDraftMsg] = useState('');
+
+  async function handleSaveDraft() {
+    setSavingDraft(true); setDraftMsg('');
+    try {
+      const { draftId } = await saveDraftFromPipeline(id, article);
+      const short = draftId.replace('drafts.', '').slice(0, 8);
+      setDraftMsg(`Saved as draft (${short}…)`);
+    } catch (e: unknown) {
+      setDraftMsg(e instanceof Error ? `✕ ${e.message}` : '✕ Save failed');
+    } finally { setSavingDraft(false); }
+  }
+
   // Link tool state
   const [selection, setSelection] = useState<Selection | null>(null);
   const [linkMode, setLinkMode] = useState<'external' | 'internal' | null>(null);
@@ -35,29 +51,45 @@ export default function WriteClient({ id, article }: { id: string; article: Shee
   const searchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    const stored = localStorage.getItem(`outline-${id}`);
-    if (stored) {
+    async function load() {
+      // The server pipeline cache is authoritative for agent-managed content.
+      // Always fetch and overwrite localStorage so stale browser-cached text is replaced.
       try {
-        const parsed = JSON.parse(stored);
-        if (parsed.articleTitle && article?.title && parsed.articleTitle !== article.title) {
-          localStorage.removeItem(`outline-${id}`);
-          localStorage.removeItem(`article-${id}`);
-        } else {
-          setOutline(parsed);
-          const savedArticle = localStorage.getItem(`article-${id}`);
-          if (savedArticle) { setArticleText(savedArticle); setDone(true); setStep(5); }
+        const res = await fetch(`/api/pipeline-cache?id=${encodeURIComponent(id)}`);
+        if (res.ok) {
+          const cache = await res.json();
+          if (cache.article) localStorage.setItem(`article-${id}`, String(cache.article));
+          if (cache.outline) localStorage.setItem(`outline-${id}`, JSON.stringify(cache.outline));
         }
-      } catch {
-        localStorage.removeItem(`outline-${id}`);
+      } catch { /* ignore — fall through to localStorage */ }
+
+      const storedOutline = localStorage.getItem(`outline-${id}`);
+      const storedArticle = localStorage.getItem(`article-${id}`);
+
+      if (storedOutline) {
+        try {
+          const parsed = JSON.parse(storedOutline);
+          if (parsed.articleTitle && article?.title && parsed.articleTitle !== article.title) {
+            localStorage.removeItem(`outline-${id}`);
+            localStorage.removeItem(`article-${id}`);
+          } else {
+            setOutline(parsed);
+            if (storedArticle) { setArticleText(storedArticle); setDone(true); setStep(5); }
+          }
+        } catch {
+          localStorage.removeItem(`outline-${id}`);
+        }
+      }
+
+      // Load product brief (only for product-review articles)
+      if (article?.type === 'product-review') {
+        const brief = localStorage.getItem(`brief-${id}`);
+        if (brief) {
+          try { setProductBriefData(JSON.parse(brief)); } catch { /* ignore */ }
+        }
       }
     }
-    // Load product brief (only for product-review articles)
-    if (article?.type === 'product-review') {
-      const brief = localStorage.getItem(`brief-${id}`);
-      if (brief) {
-        try { setProductBriefData(JSON.parse(brief)); } catch { /* ignore */ }
-      }
-    }
+    load();
   }, [id, article?.title, article?.type]);
 
   const steps = isProduct
@@ -194,6 +226,7 @@ export default function WriteClient({ id, article }: { id: string; article: Shee
 
   return (
     <>
+      <DraftToast msg={draftMsg} onDismiss={() => setDraftMsg('')} />
       <StageBar articleId={id} currentStage="write" articleTitle={article?.title} isProduct={isProduct} />
       <div className="wsbody">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
@@ -219,6 +252,11 @@ export default function WriteClient({ id, article }: { id: string; article: Shee
             )}
             {done && (
               <button className="btn btn-out btn-sm" onClick={() => { localStorage.removeItem(`article-${id}`); setDone(false); setArticleText(''); setSelection(null); setLinkMode(null); }}>↺ Rewrite</button>
+            )}
+            {done && (
+              <button className="btn btn-out btn-sm" onClick={handleSaveDraft} disabled={savingDraft} title="Save current article as a draft for review without publishing">
+                {savingDraft ? 'Saving…' : '📋 Save as Draft for Review'}
+              </button>
             )}
             {done && (
               <Link href={`/article/${id}/${isProduct ? 'compose' : 'images'}`} className="btn btn-sage">{isProduct ? 'Compose →' : 'Images →'}</Link>
@@ -446,8 +484,11 @@ export default function WriteClient({ id, article }: { id: string; article: Shee
               spellCheck={false}
             />
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
               <button className="btn btn-out btn-sm" onClick={() => { localStorage.removeItem(`article-${id}`); setDone(false); setArticleText(''); setSelection(null); setLinkMode(null); }}>↺ Rewrite</button>
+              <button className="btn btn-out btn-sm" onClick={handleSaveDraft} disabled={savingDraft} title="Save as a draft for human review — does not publish">
+                {savingDraft ? 'Saving…' : '📋 Save as Draft for Review'}
+              </button>
               <Link href={`/article/${id}/${isProduct ? 'compose' : 'images'}`} className="btn btn-sage">{isProduct ? 'Article done — go to compose →' : 'Article done — go to images →'}</Link>
             </div>
           </div>

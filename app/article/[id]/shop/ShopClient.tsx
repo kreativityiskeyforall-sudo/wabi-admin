@@ -81,28 +81,69 @@ export default function ShopClient({ id, article }: { id: string; article: Sheet
   const [loaded, setLoaded] = useState(false);
   const [dragOver, setDragOver] = useState<string | null>(null);
 
-  useEffect(() => {
-    const articleRaw = localStorage.getItem(`article-${id}`) ?? '';
-    const parsed = parseHeadings(articleRaw);
-    setHeadings(parsed);
+  // Skip-initial-load guard so the auto-save effect doesn't fire during first render
+  const isInitialLoadRef = useRef(true);
+  const serverSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    // Restore saved shop data
-    const saved = localStorage.getItem(`shop-${id}`);
-    if (saved) {
+  useEffect(() => {
+    async function load() {
+      // Server is authoritative — always overwrite localStorage if the cache has data.
+      // This makes agent-added products (via set_shop_blocks MCP) appear immediately.
       try {
-        const { blocks: savedBlocks } = JSON.parse(saved);
-        const activeSet = new Set<string>();
-        const blockMap: Record<string, ShopBlock> = {};
-        for (const b of savedBlocks ?? []) {
-          activeSet.add(b.afterHeading);
-          blockMap[b.afterHeading] = { ...b, products: b.products.map((p: ShopProduct) => ({ ...p, generating: false })) };
+        const res = await fetch(`/api/pipeline-cache?id=${encodeURIComponent(id)}`);
+        if (res.ok) {
+          const cache = await res.json();
+          if (cache.article) localStorage.setItem(`article-${id}`, cache.article);
+          if (cache.shop) localStorage.setItem(`shop-${id}`, JSON.stringify(cache.shop));
         }
-        setActiveHeadings(activeSet);
-        setBlocks(blockMap);
-      } catch { /* ignore */ }
+      } catch { /* ignore — fall through to localStorage */ }
+
+      const articleRaw = localStorage.getItem(`article-${id}`) ?? '';
+      const parsed = parseHeadings(articleRaw);
+      setHeadings(parsed);
+
+      const saved = localStorage.getItem(`shop-${id}`);
+      if (saved) {
+        try {
+          const { blocks: savedBlocks } = JSON.parse(saved);
+          const activeSet = new Set<string>();
+          const blockMap: Record<string, ShopBlock> = {};
+          for (const b of savedBlocks ?? []) {
+            activeSet.add(b.afterHeading);
+            blockMap[b.afterHeading] = { ...b, products: b.products.map((p: ShopProduct) => ({ ...p, generating: false })) };
+          }
+          setActiveHeadings(activeSet);
+          setBlocks(blockMap);
+        } catch { /* ignore */ }
+      }
+      setLoaded(true);
     }
-    setLoaded(true);
+    load();
   }, [id]);
+
+  // Auto-save to localStorage + debounced server write on every state change.
+  // isInitialLoadRef skips the first fire (which is the data loaded from server/localStorage).
+  useEffect(() => {
+    if (!loaded) return;
+    if (isInitialLoadRef.current) { isInitialLoadRef.current = false; return; }
+    const blocksArr = Array.from(activeHeadings)
+      .filter(h => blocks[h])
+      .map(h => ({
+        afterHeading: h,
+        headingLevel: blocks[h].headingLevel,
+        products: blocks[h].products.map(p => { const { generating, ...rest } = p; return rest; }),
+      }));
+    safeSetItem(`shop-${id}`, JSON.stringify({ blocks: blocksArr }), id);
+    // 500ms debounce — fast enough that a hard-refresh always sees the latest
+    if (serverSaveTimerRef.current) clearTimeout(serverSaveTimerRef.current);
+    serverSaveTimerRef.current = setTimeout(() => {
+      fetch('/api/pipeline-cache', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ articleId: id, shop: { blocks: blocksArr } }),
+      }).catch(() => {});
+    }, 500);
+  }, [blocks, activeHeadings, loaded, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = (nextBlocks: Record<string, ShopBlock>, nextActive: Set<string>) => {
     const blocksArr = Array.from(nextActive)
@@ -116,6 +157,13 @@ export default function ShopClient({ id, article }: { id: string; article: Sheet
         }),
       }));
     safeSetItem(`shop-${id}`, JSON.stringify({ blocks: blocksArr }), id);
+    // Immediate server write for explicit "Save & Compose" clicks
+    if (serverSaveTimerRef.current) clearTimeout(serverSaveTimerRef.current);
+    fetch('/api/pipeline-cache', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ articleId: id, shop: { blocks: blocksArr } }),
+    }).catch(() => {});
   };
 
   const toggleHeading = (heading: string, level: 'H2' | 'H3') => {

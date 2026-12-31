@@ -7,19 +7,27 @@ const sanity = createClient({
   token: process.env.SANITY_TOKEN!,
   apiVersion: '2024-01-01',
   useCdn: false,
+  requestTagPrefix: 'admin',
 });
 
 function key() { return Math.random().toString(36).slice(2, 10); }
 
-// Convert Portable Text → markdown (skips image blocks, preserves marks)
+// Convert Portable Text → markdown (skips image blocks, preserves marks including links)
 function ptToMarkdown(blocks: any[]): string {
   return blocks
     .map(block => {
       if (!block || block._type !== 'block') return null;
+      const defs: any[] = block.markDefs ?? [];
       const text = (block.children ?? []).map((child: any) => {
         let t = child.text ?? '';
-        if (child.marks?.includes('strong')) t = `**${t}**`;
-        if (child.marks?.includes('em')) t = `*${t}*`;
+        const marks: string[] = child.marks ?? [];
+        const isBold = marks.includes('strong');
+        const isEm   = marks.includes('em');
+        const linkKey = marks.find((m: string) => m !== 'strong' && m !== 'em');
+        const linkDef = linkKey ? defs.find((d: any) => d._key === linkKey && d._type === 'link') : null;
+        if (linkDef) t = `[${t}](${linkDef.href})`;
+        if (isBold)  t = `**${t}**`;
+        if (isEm)    t = `*${t}*`;
         return t;
       }).join('');
       if (!text.trim()) return null;
@@ -41,10 +49,27 @@ type PTBlock = { _type: 'block'; _key: string; style: string; markDefs: any[]; c
 function parseInline(text: string): { children: PTSpan[]; markDefs: any[] } {
   const children: PTSpan[] = [];
   const markDefs: any[] = [];
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/);
+  // Combined patterns must come before simple bold/italic to match correctly
+  const parts = text.split(/(\*\*\[[^\]]+\]\([^)]+\)\*\*|\*\[[^\]]+\]\([^)]+\)\*|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/);
   for (const part of parts) {
     if (!part) continue;
-    if (part.startsWith('**') && part.endsWith('**')) {
+    if (part.startsWith("**[") && part.endsWith(")**")) {
+      // Bold link: **[text](url)**
+      const inner = part.slice(2, -2);
+      const lm = inner.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (lm) {
+        const mk = key(); markDefs.push({ _type: 'link', _key: mk, href: lm[2] });
+        children.push({ _type: 'span', _key: key(), text: lm[1], marks: ['strong', mk] });
+      } else { children.push({ _type: 'span', _key: key(), text: part, marks: [] }); }
+    } else if (part.startsWith('*[') && part.endsWith(')*') && !part.startsWith('**')) {
+      // Italic link: *[text](url)*
+      const inner = part.slice(1, -1);
+      const lm = inner.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (lm) {
+        const mk = key(); markDefs.push({ _type: 'link', _key: mk, href: lm[2] });
+        children.push({ _type: 'span', _key: key(), text: lm[1], marks: ['em', mk] });
+      } else { children.push({ _type: 'span', _key: key(), text: part, marks: [] }); }
+    } else if (part.startsWith('**') && part.endsWith('**')) {
       children.push({ _type: 'span', _key: key(), text: part.slice(2, -2), marks: ['strong'] });
     } else if (part.startsWith('*') && part.endsWith('*')) {
       children.push({ _type: 'span', _key: key(), text: part.slice(1, -1), marks: ['em'] });
@@ -107,14 +132,14 @@ function markdownToPT(markdown: string): PTBlock[] {
   return blocks;
 }
 
-// GET — fetch article and return markdown + existing images
+// GET — fetch article and return markdown + existing images + pullQuote
 export async function GET(req: NextRequest) {
   const id = req.nextUrl.searchParams.get('id');
   if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
 
   const article = await sanity.fetch(
     `*[_id == $id][0] {
-      _id, title, category, "slug": slug.current,
+      _id, title, category, "slug": slug.current, pullQuote,
       body[]{ ..., _type == "image" => { ..., "assetUrl": asset->url } },
       productItems[]{ name, amazonUrl, imageUrl, priceNow, price1yrLow, price1yrHigh, stars, reviewCount, priceHistory }
     }`,
@@ -152,6 +177,7 @@ export async function GET(req: NextRequest) {
     title: article.title,
     category: article.category,
     slug: article.slug,
+    pullQuote: article.pullQuote ?? '',
     markdown,
     existingImages,
     productItems: article.productItems ?? [],
@@ -160,8 +186,16 @@ export async function GET(req: NextRequest) {
 
 // POST — save edited markdown back to Sanity, preserving existing images
 export async function POST(req: NextRequest) {
-  const { id, markdown, existingImages } = await req.json();
+  const { id, markdown, existingImages, pullQuote } = await req.json();
   if (!id || !markdown) return NextResponse.json({ error: 'Missing id or markdown' }, { status: 400 });
+
+  // Block placeholder content from reaching Sanity
+  if (markdown.includes('IMAGE_PLACEHOLDER') || markdown.includes('ALT_TEXT_PENDING')) {
+    return NextResponse.json(
+      { error: 'Body contains IMAGE_PLACEHOLDER or ALT_TEXT_PENDING. Fix placeholder content before saving.' },
+      { status: 400 }
+    );
+  }
 
   const newBlocks = markdownToPT(markdown);
 
@@ -185,7 +219,9 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  await sanity.patch(id).set({ body: newBlocks }).commit();
+  const patchOp = sanity.patch(id).set({ body: newBlocks });
+  if (pullQuote !== undefined) patchOp.set({ pullQuote: pullQuote || null });
+  await patchOp.commit();
   await sanity.fetch(`*[_id == $id][0]`, { id }); // warm cache
 
   return NextResponse.json({ ok: true });

@@ -167,57 +167,96 @@ export default function ImagesClient({ id, article }: { id: string; article: She
   // Always re-parse headings from the latest article so edits in Write stage are reflected here.
   // Saved prompts/URLs/enabled are merged back by heading text so existing work is preserved.
   useEffect(() => {
-    // Load any previously saved featured image + per-heading data
-    let savedFeatured: FeaturedImg | null = null;
-    let savedByHeading: Record<string, { prompt: string; url: string | null; enabled: boolean; altText?: string }> = {};
-    const savedRaw = localStorage.getItem(`images-${id}`);
-    if (savedRaw) {
+    async function load() {
+      // Preserve any prompts the user has typed before fetching — they're the only
+      // field that lives only here (server stores url/altText from the draft, not prompts).
+      const existingPrompts: Record<string, { prompt: string; enabled: boolean }> = {};
+      const existingRaw = localStorage.getItem(`images-${id}`);
+      if (existingRaw) {
+        try {
+          const existing: ImageStore = JSON.parse(existingRaw);
+          for (const s of existing.sections ?? []) {
+            if (s.headingText) existingPrompts[s.headingText] = { prompt: s.prompt ?? '', enabled: s.enabled ?? true };
+          }
+        } catch { /* ignore */ }
+      }
+
+      // Server is authoritative for agent-synced images (url, altText, featured).
+      // Always fetch and overwrite localStorage so sync_draft_to_pipeline is reflected immediately.
       try {
-        const store: ImageStore = JSON.parse(savedRaw);
-        savedFeatured = store.featured;
-        for (const s of store.sections) {
-          savedByHeading[s.headingText] = { prompt: s.prompt, url: s.url, enabled: s.enabled, altText: s.altText };
+        const res = await fetch(`/api/pipeline-cache?id=${encodeURIComponent(id)}`);
+        if (res.ok) {
+          const cache = await res.json();
+          if (cache.article) localStorage.setItem(`article-${id}`, cache.article);
+          if (cache.outline) localStorage.setItem(`outline-${id}`, JSON.stringify(cache.outline));
+          if (cache.images) {
+            // Merge: take url/altText/headingText/level from server; keep prompt/enabled from localStorage
+            const merged: ImageStore = {
+              featured: cache.images.featured,
+              sections: (cache.images.sections ?? []).map((s: SectionImg) => ({
+                ...s,
+                prompt: existingPrompts[s.headingText]?.prompt ?? s.prompt ?? '',
+                enabled: existingPrompts[s.headingText]?.enabled ?? s.enabled ?? true,
+              })),
+            };
+            localStorage.setItem(`images-${id}`, JSON.stringify(merged));
+          }
         }
-      } catch { /* corrupt — ignore */ }
-    }
+      } catch { /* ignore — fall through to localStorage */ }
 
-    if (savedFeatured) setFeatured(savedFeatured);
+      // Load any previously saved featured image + per-heading data
+      let savedFeatured: FeaturedImg | null = null;
+      let savedByHeading: Record<string, { prompt: string; url: string | null; enabled: boolean; altText?: string }> = {};
+      const savedRaw = localStorage.getItem(`images-${id}`);
+      if (savedRaw) {
+        try {
+          const store: ImageStore = JSON.parse(savedRaw);
+          savedFeatured = store.featured;
+          for (const s of store.sections) {
+            savedByHeading[s.headingText] = { prompt: s.prompt, url: s.url, enabled: s.enabled, altText: s.altText };
+          }
+        } catch { /* corrupt — ignore */ }
+      }
 
-    // Derive headings from the written article first, then fall back to outline
-    const articleRaw = localStorage.getItem(`article-${id}`);
-    if (articleRaw) {
-      try {
-        const parsed = parseArticleHeadings(articleRaw);
-        if (parsed.length > 0) {
-          setSections(parsed.map(h => ({
-            headingText: h.heading,
-            prompt: savedByHeading[h.heading]?.prompt ?? '',
-            enabled: savedByHeading[h.heading]?.enabled ?? true,
-            url: savedByHeading[h.heading]?.url ?? null,
-            altText: savedByHeading[h.heading]?.altText ?? '',
-            level: h.level,
+      if (savedFeatured) setFeatured(savedFeatured);
+
+      // Derive headings from the written article first, then fall back to outline
+      const articleRaw = localStorage.getItem(`article-${id}`);
+      if (articleRaw) {
+        try {
+          const parsed = parseArticleHeadings(articleRaw);
+          if (parsed.length > 0) {
+            setSections(parsed.map(h => ({
+              headingText: h.heading,
+              prompt: savedByHeading[h.heading]?.prompt ?? '',
+              enabled: savedByHeading[h.heading]?.enabled ?? true,
+              url: savedByHeading[h.heading]?.url ?? null,
+              altText: savedByHeading[h.heading]?.altText ?? '',
+              level: h.level,
+            })));
+            return;
+          }
+        } catch { /* fall through */ }
+      }
+
+      // Fall back to outline headings if article not written yet
+      const outlineRaw = localStorage.getItem(`outline-${id}`);
+      if (outlineRaw) {
+        try {
+          const outline: { headings: Heading[] } = JSON.parse(outlineRaw);
+          const allHeadings = outline.headings.filter(h => h.level === 'H2' || h.level === 'H3');
+          setSections(allHeadings.map(h => ({
+            headingText: h.text,
+            prompt: savedByHeading[h.text]?.prompt ?? '',
+            enabled: savedByHeading[h.text]?.enabled ?? true,
+            url: savedByHeading[h.text]?.url ?? null,
+            altText: savedByHeading[h.text]?.altText ?? '',
+            level: h.level as 'H2' | 'H3',
           })));
-          return;
-        }
-      } catch { /* fall through */ }
+        } catch { /* ignore */ }
+      }
     }
-
-    // Fall back to outline headings if article not written yet
-    const outlineRaw = localStorage.getItem(`outline-${id}`);
-    if (outlineRaw) {
-      try {
-        const outline: { headings: Heading[] } = JSON.parse(outlineRaw);
-        const allHeadings = outline.headings.filter(h => h.level === 'H2' || h.level === 'H3');
-        setSections(allHeadings.map(h => ({
-          headingText: h.text,
-          prompt: savedByHeading[h.text]?.prompt ?? '',
-          enabled: savedByHeading[h.text]?.enabled ?? true,
-          url: savedByHeading[h.text]?.url ?? null,
-          altText: savedByHeading[h.text]?.altText ?? '',
-          level: h.level as 'H2' | 'H3',
-        })));
-      } catch { /* ignore */ }
-    }
+    load();
   }, [id]);
 
   // Each function reads current localStorage first so sequential calls don't clobber each other.
@@ -257,6 +296,18 @@ export default function ImagesClient({ id, article }: { id: string; article: She
       persistFeatured(newF);
     } catch (e: unknown) { setError(e instanceof Error ? e.message : 'Upload failed'); }
     finally { setUploadingFeatured(false); }
+  };
+
+  const removeSectionImage = (idx: number) => {
+    const newSec = sections.map((s, j) => j === idx ? { ...s, url: null } : s);
+    setSections(newSec);
+    persistSections(newSec);
+    // Sync removal to pipeline server cache
+    fetch('/api/pipeline-cache', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ articleId: id, images: { featured, sections: newSec } }),
+    }).catch(() => {});
   };
 
   const uploadSectionImage = async (idx: number, file: File) => {
@@ -500,6 +551,16 @@ export default function ImagesClient({ id, article }: { id: string; article: She
                       disabled={downloading === `section-${i + 1}`}
                     >
                       {downloading === `section-${i + 1}` ? '⟳' : '↓'} Download
+                    </button>
+                  )}
+                  {s.url && (
+                    <button
+                      className="dl-btn dl-btn--sm"
+                      style={{ color: '#DC2626', borderColor: '#DC2626' }}
+                      onClick={() => removeSectionImage(i)}
+                      title="Clear this section image"
+                    >
+                      ✕ Remove
                     </button>
                   )}
                 </div>

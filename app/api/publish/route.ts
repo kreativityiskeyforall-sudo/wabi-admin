@@ -10,6 +10,7 @@ const sanity = createClient({
   token: process.env.SANITY_TOKEN!,
   apiVersion: '2024-01-01',
   useCdn: false,
+  requestTagPrefix: 'admin',
 });
 
 function key() { return Math.random().toString(36).slice(2, 10); }
@@ -191,6 +192,14 @@ export async function POST(req: NextRequest) {
 
   if (!title || !slug || !body) {
     return NextResponse.json({ error: 'title, slug, and body are required' }, { status: 400 });
+  }
+
+  // Block placeholder content from reaching Sanity
+  if (body && (body.includes('IMAGE_PLACEHOLDER') || body.includes('ALT_TEXT_PENDING'))) {
+    return NextResponse.json(
+      { error: 'Article body contains placeholder text (IMAGE_PLACEHOLDER or ALT_TEXT_PENDING). Replace all placeholders before publishing.' },
+      { status: 400 }
+    );
   }
 
   // Convert markdown body → Sanity Portable Text

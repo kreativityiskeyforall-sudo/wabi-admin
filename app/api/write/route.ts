@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { createClient } from '@sanity/client';
+import { cleanArticleText } from '@/lib/cleanArticleText';
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
@@ -10,6 +11,17 @@ const sanity = createClient({
   token: process.env.SANITY_TOKEN!,
   apiVersion: '2024-01-01',
   useCdn: false,
+  requestTagPrefix: 'admin',
+});
+
+// CDN client for large read-only queries (published articles for internal linking)
+const sanityCdn = createClient({
+  projectId: process.env.SANITY_PROJECT_ID!,
+  dataset: process.env.SANITY_DATASET ?? 'production',
+  token: process.env.SANITY_TOKEN!,
+  apiVersion: '2024-01-01',
+  useCdn: true,
+  requestTagPrefix: 'admin-cdn',
 });
 
 // ── Universal writing rules ────────────────────────────────────────────────
@@ -20,20 +32,24 @@ WRITING RULES — FOLLOW EXACTLY:
 3. Bold: Use **bold** on 1–2 complete sentences per section — the single most insightful, actionable, or memorable sentence. Bold the full sentence, not just a phrase. Never bold more than 2 sentences per section. Never bold headings or product names.
 4. Simple English: write at a reading age of 14. No jargon without explanation. Anyone should understand it.
 5. Specificity: always name the material, finish, measurement, or price range. Vague descriptions are useless.
-6. UK English spelling: colour, favour, grey, cosy, whilst, matte, centre.
+6. American English spelling: color, favor, gray, cozy, while, matte, center, organized, favorite.
+   Measurements: always inches and feet — never cm or mm.
    PRICES: Always use $ USD. Never £. Write "$40–$90", not "£40–£90".
-7. Never use --- or *** as section dividers. Use headings instead.
-8. SEO — keyword usage:
-   - Use the primary keyword naturally in the first 100 words.
-   - Use it again 3–5 times total in the body. Never force it — only where it reads naturally.
-   - Use related semantic terms (LSI keywords) throughout: variants, synonyms, related concepts.
-   - Never keyword-stuff. One keyword per sentence maximum.
-   - Use keywords in H2 headings where natural — not every H2, but 2–3 of them.
-9. Entities and structured content:
-   - Where listing products, use H3 for each item.
-   - Where comparing options, use a simple comparison structure.
-   - Include at least one FAQ section at the end with 2–3 questions using "## Frequently Asked Questions" heading.
-   - FAQ questions should match real search queries people type (e.g. "What colours work in a japandi bedroom?")
+7. Never use --- or *** anywhere in the output. Use headings as section dividers. Never output markdown tables.
+8. Never output image placeholders like [image] or [photo here].
+9. The introduction (first paragraph, before any heading) MUST be written in first person ("I", "we", or "my").
+10. All H2 headings must be numbered: "## 1. Heading Text", "## 2. Next Section", etc.
+11. SEO — keyword usage:
+    - Use the primary keyword naturally in the first 100 words.
+    - Use it again 3–5 times total in the body. Never force it — only where it reads naturally.
+    - Use related semantic terms (LSI keywords) throughout: variants, synonyms, related concepts.
+    - Never keyword-stuff. One keyword per sentence maximum.
+    - Use keywords in H2 headings where natural — not every H2, but 2–3 of them.
+12. Entities and structured content:
+    - Where listing products, use H3 for each item.
+    - Where comparing options, use a simple comparison structure — no markdown tables.
+    - Include at least one FAQ section at the end with 2–3 questions using "## Frequently Asked Questions" heading.
+    - FAQ questions should match real search queries people type (e.g. "What colors work in a japandi bedroom?")
 
 BANNED WORDS AND PHRASES — never use any of these:
 - "elevate your space" / "elevate your home" / "elevate"
@@ -48,7 +64,6 @@ BANNED WORDS AND PHRASES — never use any of these:
 - "perfect for" / "ideal for"
 - "curated" unless literally describing a curation process
 - "aesthetic" used as a standalone noun
-- "cozy" — use "cosy" (UK English)
 - Any phrase that reads like a generic Pinterest caption
 `.trim();
 
@@ -192,10 +207,19 @@ export async function POST(req: NextRequest) {
   const {
     type, title, headings, productBrief, wordCount,
     uniqueAngle, category, cluster, competition, priority, contentType,
+    brief, keywords,
   } = await req.json();
 
   const targetWords = wordCount ?? (type === 'product-review' ? 1400 : type === 'roundup' ? 1600 : 1800);
   const isListicle = ['ideas', 'decor', 'hacks', 'diy guide'].includes((contentType ?? type ?? '').toLowerCase());
+
+  const briefBlock = brief
+    ? `\nBRIEF — FOLLOW THIS EXACTLY (H2 structure, intro style, notes — do not deviate):\n${brief}\n`
+    : '';
+
+  const keywordsBlock = Array.isArray(keywords) && keywords.length > 0
+    ? `\nKEYWORDS — each of these exact phrases must appear naturally at least once in the article:\n${keywords.map(k => `- "${k}"`).join('\n')}\n`
+    : '';
 
   const headingBlock = (headings as { level: string; text: string; note: string }[])
     .map(h => `${h.level}: ${h.text}${h.note ? ` — [${h.note}]` : ''}`)
@@ -221,7 +245,7 @@ Title: ${title}
 ${contextBlock}
 Target words: ~${targetWords}
 Content type: ${contentType ?? type}
-
+${briefBlock}${keywordsBlock}
 OUTLINE (follow this structure exactly):
 ${headingBlock}
 
@@ -230,8 +254,8 @@ ${UNIVERSAL_RULES}
 ${categoryRules}
 
 STRUCTURE RULES:
-- Open with a 2-paragraph introduction. No heading. Hook the reader with a specific scene or observation.
-- Follow the outline headings in order. Use ## for H2, ### for H3.
+- Open with a 2-paragraph introduction in first person ("I" or "we"). No heading. Hook the reader with a specific scene or observation.
+- Follow the outline headings in order. Use ## for H2, ### for H3. Number all H2s: "## 1. Heading", "## 2. Next", etc.
 - Each H2 section: 2–3 paragraphs. Each paragraph: 2–3 sentences maximum.
 - New paragraph every 2–3 sentences — no long blocks of text.
 ${isListicle ? '- For listicle items (H3): one tight paragraph per idea. Lead with what makes it work visually.' : ''}
@@ -239,6 +263,7 @@ ${isListicle ? '- For listicle items (H3): one tight paragraph per idea. Lead wi
 - End with ## Frequently Asked Questions — 2–3 questions that real people search for about this topic.
 - After FAQ, one closing paragraph (no heading). 2 sentences maximum.
 - Do NOT end with a summary of what you just said.
+- No markdown tables. No image placeholders.
 
 AFFILIATE LINKS:
 - Format: [product name](AFFILIATE_LINK_PLACEHOLDER) — leave placeholder, editor adds real URL.
@@ -390,7 +415,7 @@ Return ONLY the article in markdown. No preamble.`;
   let motherArticle: { title: string; slug: string; category: string } | null = null;
   let siblingArticles: Array<{ title: string; slug: string; category: string }> = [];
   try {
-    publishedArticles = await sanity.fetch(
+    publishedArticles = await sanityCdn.fetch(
       `*[_type == "article" && defined(slug.current) && slug.current != $slug] { title, "slug": slug.current, category, isMother, cluster }`,
       { slug: (title ?? '').toLowerCase().replace(/ /g, '-').replace(/[^a-z0-9-]/g, '') }
     );
@@ -404,20 +429,20 @@ Return ONLY the article in markdown. No preamble.`;
   if (publishedArticles.length > 0) {
     const motherBlock = motherArticle
       ? `CLUSTER MOTHER ARTICLE — MUST LINK TO THIS ONCE:
-The master guide for this cluster is: [${motherArticle.title}](https://decoreixy.com/${motherArticle.category}/${motherArticle.slug})
+The master guide for this cluster is: [${motherArticle.title}](https://decoreixy.com/${motherArticle.category}/${motherArticle.slug}/)
 Embed this link naturally in one sentence (e.g. "For the full room guide, [the ultimate Japandi living room guide](url) covers every element."). Do not list it — weave it into prose.\n\n`
       : '';
 
     const siblingBlock = siblingArticles.length > 0
       ? `CLUSTER SIBLING ARTICLES — LINK TO 1–2 WHERE RELEVANT:
 These are other articles in the same content cluster. Pick 1–2 that are topically closest to a section in this article and link to them naturally mid-prose:
-${siblingArticles.map(a => `- [${a.title}](https://decoreixy.com/${a.category}/${a.slug})`).join('\n')}\n\n`
+${siblingArticles.map(a => `- [${a.title}](https://decoreixy.com/${a.category}/${a.slug}/)`).join('\n')}\n\n`
       : '';
 
     const otherArticles = publishedArticles
       .filter(a => a.slug !== motherArticle?.slug && !siblingArticles.find(s => s.slug === a.slug))
       .slice(0, 3)
-      .map(a => `- [${a.title}](https://decoreixy.com/${a.category}/${a.slug})`)
+      .map(a => `- [${a.title}](https://decoreixy.com/${a.category}/${a.slug}/)`)
       .join('\n');
 
     const otherBlock = !siblingArticles.length && otherArticles
@@ -427,13 +452,20 @@ ${siblingArticles.map(a => `- [${a.title}](https://decoreixy.com/${a.category}/$
     prompt += `
 
 INTERNAL LINKING — REQUIRED:
-${motherBlock}${siblingBlock}${otherBlock}Format all links as: [anchor text](full url). Weave naturally into prose. Never list links at the end of the article.
+${motherBlock}${siblingBlock}${otherBlock}Format all links as: [anchor text](full url). Every internal URL MUST end with a trailing slash, e.g. https://decoreixy.com/japandi/slug/ — never https://decoreixy.com/japandi/slug. Weave naturally into prose. Never list links at the end of the article.
 
 EXTERNAL LINK — REQUIRED:
-Add exactly one external link to a reputable home decor or design authority site.
+Add exactly one external link to a non-competitor reference source.
+Never link to home decor publications, design magazines, or interior inspiration sites — these are direct competitors.
+Approved sources only (scientific, academic, sustainability, materials research):
+- https://www.nih.gov/ (health/wellness studies)
+- https://www.epa.gov/ (environmental standards)
+- https://www.worldwildlife.org/ (sustainability)
+- https://www.fsc.org/ (certified wood standards)
+- https://www.oeko-tex.com/ (fabric/textile certification)
+- https://www.color-affects.co.uk/ (colour psychology research)
 Link to the ROOT domain only — no invented paths or article slugs.
-Approved URLs: https://www.dezeen.com/, https://www.architecturaldigest.com/, https://www.housebeautiful.com/, https://www.mydomaine.com/, https://www.apartmenttherapy.com/, https://www.elledecor.com/
-Format: [descriptive anchor text](root url). Place naturally in the prose.`;
+Format: [descriptive anchor text](root url). Place naturally in the prose where genuinely relevant. If none of these fit naturally, omit the external link entirely rather than forcing it.`;
   }
 
   const message = await client.messages.create({
@@ -442,7 +474,8 @@ Format: [descriptive anchor text](root url). Place naturally in the prose.`;
     messages: [{ role: 'user', content: prompt }],
   });
 
-  const article = message.content[0].type === 'text' ? message.content[0].text : '';
+  const raw = message.content[0].type === 'text' ? message.content[0].text : '';
+  const article = cleanArticleText(raw);
 
   return NextResponse.json({ article });
 }
