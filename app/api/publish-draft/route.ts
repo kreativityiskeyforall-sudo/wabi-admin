@@ -63,17 +63,30 @@ export async function POST(req: NextRequest) {
   }
 
   // Check for existing published article with same slug
-  const existing = await sanity.fetch<{ _id: string } | null>(
-    `*[_type == "article" && slug.current == $slug && !(_id in path("drafts.**"))][0]{ _id }`,
+  const existing = await sanity.fetch<{ _id: string; publishedAt?: string } | null>(
+    `*[_type == "article" && slug.current == $slug && !(_id in path("drafts.**"))][0]{ _id, publishedAt }`,
     { slug },
   );
-  if (existing) {
-    return NextResponse.json({ error: `A published article with slug "${slug}" already exists.` }, { status: 409 });
+
+  const liveId = draftId.replace(/^drafts\./, '');
+
+  // Block only when a DIFFERENT article holds this slug — that would create a duplicate address.
+  // When existing._id === liveId the draft is updating its own live document, which is allowed.
+  if (existing && existing._id !== liveId) {
+    return NextResponse.json(
+      { error: `A different published article already uses the address "/${slug}/". Rename the slug before publishing, or edit the live version directly.` },
+      { status: 409 },
+    );
   }
 
-  // Promote draft to live: same ID minus "drafts." prefix
-  const liveId = draftId.replace(/^drafts\./, '');
-  const liveDoc: Record<string, unknown> = { ...draft, _id: liveId };
+  // Set publishedAt:
+  // • First-time publish (no live version): always use the current time.
+  // • Update (live version exists): preserve the original publish date.
+  const publishedAt = existing
+    ? (existing.publishedAt ?? new Date().toISOString())
+    : new Date().toISOString();
+
+  const liveDoc: Record<string, unknown> = { ...draft, _id: liveId, publishedAt };
   delete liveDoc['_rev'];
 
   await sanity.createOrReplace(liveDoc as Parameters<typeof sanity.createOrReplace>[0]);
