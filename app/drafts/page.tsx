@@ -27,7 +27,7 @@ function StatusBadge({ status }: { status: DraftStatus }) {
   const cfg: Record<DraftStatus, { label: string; bg: string; color: string }> = {
     'for-review':              { label: 'For review',              bg: '#FEF3C7', color: '#92400E' },
     'published':               { label: 'Published',               bg: '#D1FAE5', color: '#065F46' },
-    'published-edits-pending': { label: 'Published, edits pending', bg: '#DBEAFE', color: '#1E40AF' },
+    'published-edits-pending': { label: 'Published, draft is different', bg: '#DBEAFE', color: '#1E40AF' },
   };
   const { label, bg, color } = cfg[status];
   return (
