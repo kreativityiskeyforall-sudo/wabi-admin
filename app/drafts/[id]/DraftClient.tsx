@@ -250,15 +250,30 @@ const cardLabel: React.CSSProperties = {
   textTransform: 'uppercase', letterSpacing: '0.08em',
 };
 
+interface LiveDiff {
+  lostLinks: string[];
+  lostProducts: string[];
+  lostImageCount: number;
+  changedParaCount: number;
+  sameId: boolean;
+  liveId: string;
+  livePublishedAt: string | null;
+  liveUpdatedAfterDraft: boolean;
+  requiresConfirmation: boolean;
+  contentChanged: boolean;
+}
+
 export default function DraftClient({ draftId }: { draftId: string }) {
   const router = useRouter();
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [liveDiff, setLiveDiff] = useState<LiveDiff | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
 
   const [title, setTitle] = useState('');
   const [slug, setSlug] = useState('');
@@ -279,6 +294,7 @@ export default function DraftClient({ draftId }: { draftId: string }) {
         if (data.error) { setErr(data.error); return; }
         const d: Draft = data.draft;
         setDraft(d);
+        setLiveDiff(data.liveDiff ?? null);
         setTitle(d.title ?? '');
         setSlug(d.slug ?? '');
         setCategory(d.category ?? '');
@@ -384,6 +400,13 @@ export default function DraftClient({ draftId }: { draftId: string }) {
   const bodyIsTruncated = originalBodyLen > 200 && bodyText.trim().length < originalBodyLen * 0.8;
   const bodyUnsafe = bodyIsEmpty || bodyIsTruncated;
 
+  // Different-ID block: draft ID doesn't match the live article's ID → cannot safely overwrite.
+  const blockedDifferentId = !!(liveDiff && !liveDiff.sameId);
+  // Confirmation required: losses detected or live article was updated after this draft.
+  const needsConfirmation = !!(liveDiff && liveDiff.requiresConfirmation);
+  // Publish button is completely disabled (different reasons from bodyUnsafe)
+  const publishDisabled = bodyUnsafe || blockedDifferentId || publishing || (needsConfirmation && !confirmed);
+
   async function handlePublish() {
     if (bodyUnsafe) {
       setErr(`Blocked: the body appears empty or much shorter than the saved version (${bodyText.trim().length} chars vs original ${originalBodyLen}). The draft has not been changed — this is a display issue. Do not publish until the body shows correctly.`);
@@ -393,6 +416,7 @@ export default function DraftClient({ draftId }: { draftId: string }) {
       setErr('Blocked: article contains IMAGE_PLACEHOLDER or ALT_TEXT_PENDING. Replace all placeholders before publishing.');
       return;
     }
+    if (blockedDifferentId) return; // button should be hidden/disabled already
     if (!confirm('Publish this draft? It will go live on decoreixy.com after the site rebuilds (~3 min).')) return;
     setPublishing(true); setMsg(''); setErr('');
     try {
@@ -482,9 +506,13 @@ export default function DraftClient({ draftId }: { draftId: string }) {
           </button>
           <button
             onClick={handlePublish}
-            disabled={publishing}
-            title={bodyUnsafe ? 'Body is empty or truncated — cannot publish' : ''}
-            style={{ background: bodyUnsafe ? '#9CA3AF' : 'var(--sage)', border: 'none', borderRadius: 6, color: '#fff', padding: '7px 20px', fontSize: 13, fontWeight: 700, cursor: publishing ? 'default' : 'pointer', opacity: publishing ? 0.7 : 1 }}
+            disabled={publishDisabled}
+            title={
+              bodyUnsafe ? 'Body is empty or truncated — cannot publish' :
+              blockedDifferentId ? 'This article is already live — see warning below' :
+              (needsConfirmation && !confirmed) ? 'Tick "I understand" in the warning below first' : ''
+            }
+            style={{ background: publishDisabled ? '#9CA3AF' : 'var(--sage)', border: 'none', borderRadius: 6, color: '#fff', padding: '7px 20px', fontSize: 13, fontWeight: 700, cursor: publishDisabled ? 'default' : 'pointer', opacity: publishing ? 0.7 : 1 }}
           >
             {publishing ? 'Publishing…' : bodyUnsafe ? '⚠ Body empty' : '✓ Publish Now'}
           </button>
@@ -502,10 +530,75 @@ export default function DraftClient({ draftId }: { draftId: string }) {
           </div>
         )}
 
-        {/* Published-version warning */}
-        {draft.hasPublishedVersion && (
-          <div style={{ background: '#FEF9C3', border: '1px solid #EAB308', borderRadius: 8, padding: '12px 16px', marginBottom: 20, fontSize: 13, color: '#78350F', fontWeight: 600 }}>
-            ⚠ This is an unpublished edit of a <strong>LIVE article</strong>. Publishing will replace the live version.
+        {/* Different-ID block — draft cannot safely overwrite a different live article */}
+        {blockedDifferentId && liveDiff && (
+          <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '14px 16px', marginBottom: 20, fontSize: 13, color: '#7F1D1D' }}>
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>⛔ This article is already live — Publish is disabled</div>
+            <div style={{ marginBottom: 8 }}>
+              An article with the address <code style={{ background: 'rgba(0,0,0,0.07)', padding: '1px 5px', borderRadius: 3 }}>/{draft.slug}/</code> is already published.
+              This draft has a different internal ID, so publishing it would create a second article at the same address. That is not allowed.
+            </div>
+            <a
+              href={`/edit/${liveDiff.liveId}`}
+              style={{ display: 'inline-block', background: '#991B1B', color: '#fff', borderRadius: 5, padding: '6px 14px', fontSize: 12, fontWeight: 700, textDecoration: 'none' }}
+            >
+              Edit the live version instead →
+            </a>
+          </div>
+        )}
+
+        {/* Same-ID: show what would change / be lost */}
+        {!blockedDifferentId && liveDiff && (liveDiff.contentChanged || liveDiff.liveUpdatedAfterDraft) && (
+          <div style={{ background: '#FEF9C3', border: '1px solid #EAB308', borderRadius: 8, padding: '14px 16px', marginBottom: 20, fontSize: 13, color: '#78350F' }}>
+            <div style={{ fontWeight: 700, marginBottom: 8 }}>⚠ Publishing will replace the live article</div>
+
+            {liveDiff.liveUpdatedAfterDraft && (
+              <div style={{ marginBottom: 8, padding: '6px 10px', background: 'rgba(234,179,8,0.15)', borderRadius: 5 }}>
+                ⏱ The live article was updated <strong>after</strong> this draft was last saved. You may be overwriting someone else&apos;s changes.
+              </div>
+            )}
+
+            {(liveDiff.lostLinks.length > 0 || liveDiff.lostProducts.length > 0 || liveDiff.lostImageCount > 0 || liveDiff.changedParaCount > 0) && (
+              <div style={{ marginBottom: 10 }}>
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>The live article has content this draft is missing — it will be lost:</div>
+                <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {liveDiff.lostLinks.map((href, i) => (
+                    <li key={i}>
+                      <strong>Link:</strong>{' '}
+                      <span style={{ fontFamily: 'monospace', fontSize: 11, wordBreak: 'break-all' }}>{href}</span>
+                    </li>
+                  ))}
+                  {liveDiff.lostProducts.map((name, i) => (
+                    <li key={i}><strong>Product:</strong> {name}</li>
+                  ))}
+                  {liveDiff.lostImageCount > 0 && (
+                    <li><strong>{liveDiff.lostImageCount} image{liveDiff.lostImageCount > 1 ? 's' : ''}</strong> will be removed</li>
+                  )}
+                  {liveDiff.changedParaCount > 0 && (
+                    <li><strong>{liveDiff.changedParaCount} paragraph{liveDiff.changedParaCount > 1 ? 's' : ''}</strong> from the live article are different or missing</li>
+                  )}
+                </ul>
+              </div>
+            )}
+
+            {liveDiff.requiresConfirmation && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  onChange={e => setConfirmed(e.target.checked)}
+                  style={{ width: 16, height: 16, cursor: 'pointer' }}
+                />
+                I understand — publish this draft and replace the live article
+              </label>
+            )}
+          </div>
+        )}
+
+        {/* Same-ID, no differences — minimal notice */}
+        {!blockedDifferentId && liveDiff && !liveDiff.contentChanged && !liveDiff.liveUpdatedAfterDraft && (
+          <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8, padding: '10px 14px', marginBottom: 20, fontSize: 13, color: '#14532D' }}>
+            ✓ Content matches the live article. Publishing will safely overwrite it with this draft.
           </div>
         )}
 

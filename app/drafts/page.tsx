@@ -9,6 +9,8 @@ interface DraftSummary {
   type: string; cluster: string | null;
   _createdAt: string; _updatedAt: string; hasFeaturedImage: boolean;
   publishedDoc: PublishedDoc | null;
+  /** True when actual content differs between draft and live (ignores _key / timestamps). */
+  contentChanged: boolean;
 }
 
 type DraftStatus = 'for-review' | 'published' | 'published-edits-pending';
@@ -16,7 +18,8 @@ type Filter = 'all' | 'for-review' | 'published';
 
 function getDraftStatus(d: DraftSummary): DraftStatus {
   if (!d.publishedDoc) return 'for-review';
-  if (d._updatedAt > d.publishedDoc._updatedAt) return 'published-edits-pending';
+  // Use server-computed real-content comparison, not timestamp comparison.
+  if (d.contentChanged) return 'published-edits-pending';
   return 'published';
 }
 
